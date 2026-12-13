@@ -1054,8 +1054,10 @@ function App({ start }: { start: Data }) {
         ) : panel === "Local data" ? (
           <>
             <p>
-              {offline ? "Ready offline" : "Offline cache not confirmed"} ·{" "}
-              {status}
+              {offline
+                ? "Journal ready offline · Demos cache in the background"
+                : "Offline cache not confirmed"}{" "}
+              · {status}
             </p>
             <div className="coach">
               <div>

@@ -57,6 +57,8 @@ export function useUpdates() {
         return;
       }
       mark(true);
+      if (navigator.onLine && result === build)
+        worker.postMessage("TRAINING_MEDIA");
       if (result !== build) {
         ready = true;
         set("ready");

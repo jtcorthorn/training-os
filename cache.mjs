@@ -39,8 +39,10 @@ const types = {
   webmanifest: "application/manifest+json",
   txt: "text/plain",
 };
-const bytes = files.map((f) => readFileSync("docs" + f));
-const entries = files.map((f, n) => [
+const core = files.filter((f) => !/^\/(photos|loops)\/|\/vosk-/.test(f));
+const media = files.filter((f) => !core.includes(f));
+const bytes = core.map((f) => readFileSync("docs" + f));
+const entries = core.map((f, n) => [
   bytes[n].length,
   types[f.split(".").pop()],
 ]);
@@ -49,8 +51,29 @@ const checksum = createHash("sha256").update(bundle).digest("hex");
 writeFileSync("docs/offline.bin", bundle);
 writeFileSync(
   "docs/sw.js",
-  `const name='training-os-public-'+ '${version}', base=new URL(self.registration.scope).pathname, files=${JSON.stringify(files.map((f) => (f === "/index.html" ? "" : f.slice(1))))}.map(f=>base+f)
-self.onmessage=e=>{if(e.data==="TRAINING_BUILD")e.ports[0]?.postMessage("${version}")}
+  `const name='training-os-public-'+ '${version}', base=new URL(self.registration.scope).pathname, files=${JSON.stringify(core.map((f) => (f === "/index.html" ? "" : f.slice(1))))}.map(f=>base+f)
+const extras=${JSON.stringify(media.map((f) => f.slice(1)))}.map(f=>base+f)
+const pending=new Map()
+async function getAsset(path){
+ const c=await caches.open(name)
+ const hit=await c.match(path)
+ if(hit)return hit
+ if(!pending.has(path))pending.set(path,(async()=>{
+  const res=await fetch(path)
+  if(!res.ok)throw Error('Asset not available')
+  await c.put(path,res)
+ })().finally(()=>pending.delete(path)))
+ await pending.get(path)
+ return c.match(path)
+}
+async function preload(){
+ const queue=extras.filter(f=>!f.includes('/vosk-'))
+ await Promise.all(Array.from({length:3},async()=>{while(queue.length)await getAsset(queue.shift()).catch(()=>{})}))
+}
+self.onmessage=e=>{
+ if(e.data==="TRAINING_BUILD")e.ports[0]?.postMessage("${version}")
+ if(e.data==="TRAINING_MEDIA")e.waitUntil(preload())
+}
 async function install(){
  const c=await caches.open(name)
  if('DecompressionStream' in self){
@@ -93,6 +116,7 @@ if(u.origin===location.origin&&path===base+'es42.tar.gz'){
  return new Response(new Blob(parts),{headers:{'Content-Type':'application/gzip','Content-Length':String(parts[0].size+parts[1].size)}})
  })());return
 }
+if(u.origin===location.origin&&extras.includes(path)&&e.request.method==='GET'){e.respondWith(getAsset(path));return}
 if(u.origin===location.origin&&files.includes(path)&&e.request.method==='GET')e.respondWith(caches.open(name).then(c=>c.match(path)).then(r=>r||fetch(e.request)))
 }`,
 );
