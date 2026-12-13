@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import { readdirSync, writeFileSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 writeFileSync("docs/.nojekyll", "");
@@ -25,11 +26,55 @@ for (const path of files.filter((f) => f.endsWith(".html"))) {
     ),
   );
 }
+// One compressed request avoids dozens of round trips on slow networks.
+const types = {
+  html: "text/html; charset=utf-8",
+  js: "text/javascript",
+  css: "text/css",
+  png: "image/png",
+  svg: "image/svg+xml",
+  webp: "image/webp",
+  woff: "font/woff",
+  woff2: "font/woff2",
+  webmanifest: "application/manifest+json",
+  txt: "text/plain",
+};
+const bytes = files.map((f) => readFileSync("docs" + f));
+const entries = files.map((f, n) => [
+  bytes[n].length,
+  types[f.split(".").pop()],
+]);
+const bundle = gzipSync(Buffer.concat(bytes));
+const checksum = createHash("sha256").update(bundle).digest("hex");
+writeFileSync("docs/offline.bin", bundle);
 writeFileSync(
   "docs/sw.js",
   `const name='training-os-public-'+ '${version}', base=new URL(self.registration.scope).pathname, files=${JSON.stringify(files.map((f) => (f === "/index.html" ? "" : f.slice(1))))}.map(f=>base+f)
 self.onmessage=e=>{if(e.data==="TRAINING_BUILD")e.ports[0]?.postMessage("${version}")}
-self.oninstall=e=>e.waitUntil(caches.open(name).then(c=>c.addAll(files.map(url=>new Request(url,{cache:"reload"})))).then(()=>self.skipWaiting()))
+async function install(){
+ const c=await caches.open(name)
+ if('DecompressionStream' in self){
+  try{
+   const res=await fetch(base+'offline.bin?v=${version}',{cache:'reload'})
+   const raw=await res.arrayBuffer()
+   const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',raw)),n=>n.toString(16).padStart(2,'0')).join('')
+   if(!res.ok||digest!=='${checksum}')throw Error('Bundle unavailable')
+   const data=await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+   let offset=0
+   await Promise.all(${JSON.stringify(entries)}.map(([size,type],n)=>{
+    const part=data.slice(offset,offset+size)
+    offset+=size
+    return c.put(files[n],new Response(part,{headers:{'Content-Type':type}}))
+   }))
+   return self.skipWaiting()
+  }catch{ /* Older hosts and partial transfers can still use individual files. */ }
+ }
+ await Promise.all(files.map(async url=>{
+  if(!await c.match(url))await c.add(new Request(url,{cache:'no-cache'}))
+ }))
+ return self.skipWaiting()
+}
+self.oninstall=e=>e.waitUntil(install())
 self.onactivate=e=>e.waitUntil(Promise.all([clients.claim(),caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('training-os-public-')&&k!==name).slice(0,-1).map(k=>caches.delete(k))))]))
 self.onfetch=e=>{
 const u=new URL(e.request.url), path=u.pathname===base+'index.html'?base:u.pathname
